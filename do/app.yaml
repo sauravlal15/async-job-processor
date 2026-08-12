@@ -1,0 +1,27 @@
+name: async-job-processor
+region: nyc
+
+services:
+  - name: backend
+    github:
+      repo: sauravlal15/async-job-processor
+      branch: master
+    source_dir: backend
+    run_command: npm install && npm start
+    http_port: 3001
+    routes:
+      - path: /api/*
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    envs:
+      - key: NODE_ENV
+        value: production
+
+static_sites:
+  - name: frontend
+    github:
+      repo: sauravlal15/async-job-processor
+      branch: master
+    source_dir: frontend
+    build_command: npm install && npm run build
+    output_dir: dist
