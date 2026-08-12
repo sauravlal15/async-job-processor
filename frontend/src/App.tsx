@@ -19,12 +19,20 @@ function JobForm({
   onSubmitted: () => void;
 }) {
   const [type, setType] = useState<JobType>("delay");
-  const [message, setMessage] = useState("hello from dashboard");
+  const [message, setMessage] = useState("");
   const [seconds, setSeconds] = useState(3);
-  const [reason, setReason] = useState("Simulated failure");
+  const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formOk, setFormOk] = useState<string | null>(null);
+
+  function resetForm() {
+    setType("delay");
+    setMessage("");
+    setSeconds(3);
+    setReason("");
+    setFormError(null);
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -51,6 +59,7 @@ function JobForm({
     try {
       const created = await submitJob({ type, payload });
       setFormOk(`Queued job ${created.id.slice(0, 8)}…`);
+      resetForm();
       onSubmitted();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Submit failed");
@@ -86,7 +95,7 @@ function JobForm({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             disabled={submitting}
-            placeholder="Payload message"
+            placeholder="Enter your message"
           />
         </label>
       ) : (
@@ -96,7 +105,7 @@ function JobForm({
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             disabled={submitting}
-            placeholder="Why it failed"
+            placeholder="Enter failure reason"
           />
         </label>
       )}
