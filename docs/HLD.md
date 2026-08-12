@@ -166,7 +166,123 @@ flowchart LR
 
 ---
 
-## 6. What we must consider (checklist)
+## 6. Long vs short jobs — how we know
+
+Do **not** infer duration only after a job has been running for hours. Classify **at submit time** (with optional runtime override).
+
+### Preferred: explicit job class on submit
+
+Caller (or job `type` registry) sets a class:
+
+```json
+{
+  "type": "train_model",
+  "class": "long",
+  "payload": { "...": "..." },
+  "estimatedDurationSeconds": 86400
+}
+```
+
+| Class | Typical SLA | Queue | Worker pool |
+| --- | --- | --- | --- |
+| **short** | seconds–minutes | `queue.short` | high concurrency, small machines |
+| **long** | hours–~1 day | `queue.long` | low concurrency (often 1 job / worker), lease + heartbeat |
+| **batch** (optional) | scheduled windows | `queue.batch` | run off-peak / cheaper capacity |
+
+**Defaults from `type`:** maintain a registry, e.g. `echo` → short, `delay` → short, `train_model` → long. API rejects unknown types or requires an explicit `class`.
+
+### Fallback signals (secondary)
+
+| Signal | Use |
+| --- | --- |
+| `estimatedDurationSeconds` | Route to long if over threshold (e.g. > 15 min) |
+| Historical p95 for `(type, tenant)` | Auto-suggest class; still store chosen class on the job row |
+| Runtime promotion | If a “short” job exceeds threshold, **re-lease** into long pool (rare; prefer correct class up front) |
+
+Store on the job row: `class`, `estimatedDurationSeconds`, `queueName`. Workers only consume their queue.
+
+```mermaid
+flowchart LR
+  SUB[Submit job] --> CLS{class or type registry}
+  CLS -->|short| QS[queue.short]
+  CLS -->|long| QL[queue.long]
+  QS --> WS[Short worker fleet]
+  QL --> WL[Long worker fleet]
+```
+
+---
+
+## 7. How to maintain scheduling
+
+Think of two clocks: **when work becomes runnable**, and **who runs it**.
+
+### A. Ingest → enqueue (always)
+
+1. API writes metadata (`queued`) + idempotency key  
+2. Enqueue **job id** onto the class queue (`short` / `long`)  
+3. Return `202` immediately  
+
+No worker should be chosen at submit time; the queue owns dispatch.
+
+### B. Delayed / cron / “run later” jobs
+
+| Need | Mechanism |
+| --- | --- |
+| Run at time T | `scheduledFor` on job row; **scheduler** moves id to the live queue when `now >= scheduledFor` |
+| Recurring | Cron definition → creates child jobs with new ids (do not reuse one forever-running id) |
+| Dependencies | Parent completes → enqueue children (workflow / DAG), or use a small orchestrator |
+
+```mermaid
+flowchart LR
+  API[API] --> META[(Metadata DB)]
+  API --> SCHQ{scheduledFor in future?}
+  SCHQ -->|no| LIVE[Class queue short or long]
+  SCHQ -->|yes| WAIT[state equals scheduled]
+  CRON[Scheduler tick] --> WAIT
+  CRON -->|due| LIVE
+  LIVE --> WORKERS[Matching worker fleet]
+```
+
+**Scheduler process** (or DB poll / broker delay feature):
+
+- Every N seconds: `SELECT id FROM jobs WHERE state = 'scheduled' AND scheduledFor <= now() LIMIT …`
+- Transition `scheduled → queued`, push id to the right class queue  
+- Use `FOR UPDATE SKIP LOCKED` (or equivalent) so multiple scheduler replicas do not double-enqueue  
+
+Brokers like SQS delay / Redis score-sorted “due” sets can replace the poller for simple delays.
+
+### C. Fair scheduling & priority
+
+- **Priority** field → separate priority lanes or weighted fair queues  
+- **Per-tenant caps** on concurrent long jobs so one tenant cannot occupy the whole long fleet  
+- **Age-based boost** optional: old waiting jobs get higher weight so they are not starved  
+
+### D. Long-job runtime scheduling
+
+While `running`:
+
+1. Worker holds a **lease**; renews via **heartbeat**  
+2. Progress / checkpoint written periodically  
+3. On worker death → lease expires → job returns to `queued` (same class queue)  
+4. Max attempts → DLQ  
+
+Short jobs can use a shorter lease (or visibility timeout) without heavy checkpointing.
+
+### E. What to store for ops
+
+| Field | Why |
+| --- | --- |
+| `class` | Routing + capacity planning |
+| `queueName` | Which lane the job is on |
+| `scheduledFor` | Deferred start |
+| `priority` | Ordering within a lane |
+| `leaseOwner` / `leaseUntil` | Who owns a long job |
+| `attempts` / `maxAttempts` | Retry / DLQ |
+| `progress` / `checkpointUri` | Day-long visibility & resume |
+
+---
+
+## 8. What we must consider (checklist)
 
 ### Durability & correctness
 - Persist job metadata before acknowledging submit
@@ -205,7 +321,7 @@ flowchart LR
 
 ---
 
-## 7. Suggested building blocks (concrete mapping)
+## 9. Suggested building blocks (concrete mapping)
 
 | HLD box | Example choices |
 | --- | --- |
@@ -218,7 +334,7 @@ flowchart LR
 
 ---
 
-## 8. How this relates to today’s code
+## 10. How this relates to today’s code
 
 | Today ([ARCHITECTURE.md](./ARCHITECTURE.md)) | Scale HLD |
 | --- | --- |
